@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Sama Caisse</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#059669">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sama Caisse">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>tailwind.config={theme:{extend:{colors:{em:'#059669'}}}}</script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@0.263.1/dist/umd/lucide.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>body{background:#F8FAFC;color:#0F172A;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}svg.lucide{width:20px;height:20px}</style>
+</head>
+<body>
+<div id="app"></div><div id="modal"></div><div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 hidden px-4 py-3 rounded-xl text-white text-sm max-w-[90%]"></div>
+<script>
+/* ====== À MODIFIER ====== */
+const SUPABASE_URL = 'https://cmkqfwiqgeqgpvyyugem.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_9CXrrv3qVhyicC1PnMjNIA_VGsjmrNF';
+const PRIX = 3000;                    // prix de l'abonnement Pro (FCFA / mois)
+const WHATSAPP_ADMIN = '221787540279'; // votre numéro WhatsApp (indicatif + numéro, sans +)
+/* ======================== */
+(function(){var m={name:'Sama Caisse',short_name:'Sama Caisse',start_url:'.',display:'standalone',background_color:'#ffffff',theme_color:'#059669',icons:[{src:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#059669"/><text x="256" y="350" font-size="300" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">S</text></svg>'),sizes:'512x512',type:'image/svg+xml'}]};var l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify(m)],{type:'application/json'}));document.head.appendChild(l)})();
+
+const OK = !SUPABASE_URL.includes('COLLER') && !SUPABASE_KEY.includes('COLLER');
+const sb = OK ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+const PAY = {especes:'Espèces', wave:'Wave', orange_money:'Orange Money', credit:'Crédit'};
+const IN = 'w-full border border-slate-200 rounded-xl px-4 py-3 text-base bg-white';
+const BT = 'bg-em text-white font-semibold rounded-xl px-4 py-3 active:scale-95 transition';
+const B2 = 'w-full border border-slate-200 bg-white rounded-xl px-4 py-3 font-semibold text-sm';
+const $ = i => document.getElementById(i);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fc = n => Math.round(n || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ') + ' FCFA';
+const ic = n => `<i data-lucide="${n}"></i>`;
+const dd = x => new Date(x).toLocaleDateString('fr-FR');
+const telN = t => { let n = String(t || '').replace(/\D/g, ''); if (n.startsWith('00')) n = n.slice(2); if (n.length === 9) n = '221' + n; return n.length >= 11 ? n : ''; };
+const waUrl = (t, m) => 'https://wa.me/' + telN(t) + '?text=' + encodeURIComponent(m);
+const blank = () => ({pid:'', q:1, libelle:'', montant:'', pay:'especes', client:'', tel:''});
+let S = {tab:'caisse', screen:'', mode:'login', user:null, prof:null, sub:null, admin:false, settings:'', notif:null, req:null, prods:[], sales:[], adm:null, c:blank(), busy:false};
+
+function toast(m, err) { const t = $('toast'); t.textContent = m; t.className = 'fixed left-1/2 -translate-x-1/2 bottom-24 z-50 px-4 py-3 rounded-xl text-white text-sm max-w-[90%] ' + (err ? 'bg-red-600' : 'bg-slate-900'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.add('hidden'), 3200); }
+function modal(h) { $('modal').innerHTML = h ? `<div class="fixed inset-0 bg-black/50 z-40 flex items-end justify-center" onclick="if(event.target===this)modal()"><div class="bg-white rounded-t-3xl p-5 w-full max-w-md" style="padding-bottom:calc(env(safe-area-inset-bottom) + 20px)">${h}</div></div>` : ''; lucide.createIcons(); }
+const trErr = m => /Invalid login/i.test(m) ? 'E-mail ou mot de passe incorrect.' : /already registered/i.test(m) ? 'Cet e-mail est déjà utilisé.' : /Email not confirmed/i.test(m) ? 'Confirmez d’abord votre e-mail.' : /row-level security/i.test(m) ? 'Accès refusé : abonnement expiré ou droits insuffisants.' : m;
+const active = () => S.sub && S.sub.plan === 'pro' && S.sub.expires_at && new Date(S.sub.expires_at) > new Date();
+
+async function boot() {
+  if (!OK) { $('app').innerHTML = '<div class="p-6 max-w-md mx-auto"><h1 class="font-bold text-xl mb-2">Configuration requise</h1><p class="text-slate-600">Collez votre URL et votre clé Supabase au début du script (SUPABASE_URL et SUPABASE_KEY).</p></div>'; return; }
+  const { data } = await sb.auth.getSession();
+  sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { S.user = null; view(); } });
+  if (data.session) { S.user = data.session.user; await loadAll(); }
+  view();
+}
+async function loadAll() {
+  const u = S.user.id;
+  const r = await Promise.all([
+    sb.from('profiles').select('*').eq('id', u).maybeSingle(),
+    sb.from('subscriptions').select('*').eq('user_id', u).maybeSingle(),
+    sb.rpc('is_admin'),
+    sb.from('payment_settings').select('instructions').eq('id', 1).maybeSingle(),
+    sb.from('notifications').select('message,created_at').eq('user_id', u).order('created_at', {ascending:false}).limit(1),
+    sb.from('payment_requests').select('*').eq('user_id', u).order('created_at', {ascending:false}).limit(1)]);
+  S.prof = r[0].data; S.sub = r[1].data; S.admin = r[2].data === true;
+  S.settings = r[3].data ? r[3].data.instructions : ''; S.notif = (r[4].data || [])[0] || null; S.req = (r[5].data || [])[0] || null;
+  if (active()) await loadData();
+}
+async function loadData() {
+  const [p, s] = await Promise.all([sb.from('products').select('*').order('nom'), sb.from('sales').select('*').order('created_at', {ascending:false}).limit(1000)]);
+  if (p.error || s.error) toast('Erreur de chargement : ' + trErr((p.error || s.error).message), 1);
+  S.prods = p.data || []; S.sales = s.data || [];
+}
+function view() {
+  let h;
+  if (!S.user) h = authV();
+  else if (S.screen === 'admin' && S.admin && S.adm) h = adminV();
+  else if (S.screen === 'pay' || !active()) h = payV();
+  else h = mainV();
+  $('app').innerHTML = h; lucide.createIcons(); window.scrollTo(0, 0);
+}
+
+/* ---------- Connexion / inscription ---------- */
+function authV() {
+  const su = S.mode === 'signup';
+  return `<div class="min-h-screen flex flex-col justify-center p-6 max-w-md mx-auto">
+<div class="text-center mb-6"><div class="mx-auto w-14 h-14 rounded-2xl bg-em text-white grid place-items-center text-2xl font-bold">S</div><h1 class="text-2xl font-bold mt-3">Sama Caisse</h1><p class="text-slate-500 text-sm">Gérez votre boutique simplement.</p></div>
+<form onsubmit="auth(event)" class="space-y-3">
+${su ? `<input id="a_shop" required maxlength="50" placeholder="Nom de la boutique" class="${IN}"><input id="a_tel" required type="tel" inputmode="tel" placeholder="Téléphone (ex. 77 123 45 67)" class="${IN}">` : ''}
+<input id="a_mail" required type="email" autocomplete="email" placeholder="E-mail" class="${IN}">
+<input id="a_pw" required type="password" minlength="6" autocomplete="${su ? 'new-password' : 'current-password'}" placeholder="Mot de passe (6 caractères minimum)" class="${IN}">
+<button class="${BT} w-full">${su ? 'Créer mon compte' : 'Se connecter'}</button></form>
+<button onclick="S.mode='${su ? 'login' : 'signup'}';view()" class="mt-4 text-em font-semibold text-sm">${su ? 'J’ai déjà un compte' : 'Pas de compte ? S’inscrire'}</button></div>`;
+}
+async function auth(e) {
+  e.preventDefault(); if (S.busy) return; S.busy = true;
+  try {
+    const su = S.mode === 'signup', email = $('a_mail').value.trim(), pw = $('a_pw').value; let r;
+    if (su) {
+      const tel = telN($('a_tel').value); if (!tel) throw new Error('Numéro de téléphone invalide.');
+      const shop = $('a_shop').value.trim();
+      r = await sb.auth.signUp({ email, password: pw, options: { data: { entreprise: shop, nom: shop, tel } } });
+      if (r.error) throw new Error(/Database/i.test(r.error.message) ? 'Inscription refusée : ce numéro est peut-être déjà utilisé.' : trErr(r.error.message));
+      if (!r.data.session) { S.mode = 'login'; view(); toast('Compte créé. Confirmez votre e-mail puis connectez-vous.'); S.busy = false; return; }
+      S.user = r.data.user;
+    } else {
+      r = await sb.auth.signInWithPassword({ email, password: pw });
+      if (r.error) throw new Error(trErr(r.error.message));
+      S.user = r.data.user;
+    }
+    await loadAll(); view();
+  } catch (x) { toast(x.message, 1); }
+  S.busy = false;
+}
+async function out() { await sb.auth.signOut(); S = {...S, user:null, prof:null, sub:null, admin:false, screen:'', tab:'caisse', prods:[], sales:[], adm:null, c:blank()}; view(); }
+async function refresh() { await loadAll(); view(); toast(active() ? 'Abonnement actif' : 'Pas encore validé'); }
+
+/* ---------- Abonnement ---------- */
+function payV() {
+  const exp = S.sub && S.sub.expires_at ? new Date(S.sub.expires_at) : null, pend = S.req && S.req.status === 'en_attente';
+  const msg = `Bonjour, j’ai payé l’abonnement Sama Caisse (${PRIX} FCFA). Boutique : ${S.prof ? S.prof.entreprise : ''}. Référence : `;
+  return `<div class="p-5 max-w-md mx-auto space-y-4 pb-10">
+<div class="flex justify-between items-center"><b class="text-lg">Sama Caisse</b><button onclick="out()" class="text-sm text-slate-500">Déconnexion</button></div>
+<div class="rounded-2xl bg-em text-white p-5"><p class="text-sm opacity-90">Abonnement Pro</p><p class="text-3xl font-bold">${fc(PRIX)} <span class="text-base font-normal">/ mois</span></p><p class="text-sm mt-2 opacity-90">${exp ? (active() ? 'Actif jusqu’au ' + dd(exp) : 'Expiré le ' + dd(exp) + '. Renouvelez pour continuer.') : 'Aucun abonnement actif. Activez-le pour utiliser l’application.'}</p></div>
+${S.req && S.req.status === 'refuse' ? `<div class="rounded-xl bg-red-50 text-red-700 p-3 text-sm">Votre dernière demande a été refusée${S.req.reject_reason ? ' : ' + esc(S.req.reject_reason) : ''}. Vous pouvez envoyer une nouvelle preuve.</div>` : ''}
+${pend ? `<div class="rounded-xl bg-amber-50 text-amber-800 p-3 text-sm">Demande envoyée (réf. ${esc(S.req.reference)}) : en attente de vérification.</div>` : ''}
+<div class="rounded-2xl border border-slate-200 bg-white p-4"><p class="font-semibold mb-1">1. Payez ${fc(PRIX)}</p><p class="text-sm text-slate-600 whitespace-pre-line">${esc(S.settings || 'Les instructions de paiement seront bientôt disponibles.')}</p></div>
+<form onsubmit="sendPay(event)" class="rounded-2xl border border-slate-200 bg-white p-4 space-y-3"><p class="font-semibold">2. Envoyez votre preuve</p>
+<select id="p_m" class="${IN}"><option value="wave">Wave</option><option value="orange_money">Orange Money</option></select>
+<input id="p_ref" required minlength="4" placeholder="Référence de la transaction" class="${IN}">
+<input id="p_f" type="file" accept="image/*,application/pdf" class="text-sm w-full">
+<button class="${BT} w-full">Envoyer ma demande</button>
+<a href="${waUrl(WHATSAPP_ADMIN, msg)}" target="_blank" rel="noopener" class="block text-center text-em font-semibold text-sm">Ou envoyer la preuve sur WhatsApp</a></form>
+<button onclick="refresh()" class="${B2}">Actualiser mon abonnement</button>
+${S.admin ? `<button onclick="openAdmin()" class="${B2}">Espace administrateur</button>` : ''}
+${active() ? `<button onclick="S.screen='';view()" class="${B2}">Retour</button>` : ''}</div>`;
+}
+async function sendPay(e) {
+  e.preventDefault(); if (S.busy) return; S.busy = true;
+  try {
+    let path = null; const f = $('p_f').files[0];
+    if (f) {
+      if (f.size > 5e6) throw new Error('Fichier trop lourd (5 Mo maximum).');
+      path = S.user.id + '/' + Date.now() + '_' + f.name.replace(/[^\w.\-]/g, '_');
+      const u = await sb.storage.from('justificatifs').upload(path, f); if (u.error) throw u.error;
+    }
+    const r = await sb.from('payment_requests').insert({ method: $('p_m').value, reference: $('p_ref').value.trim(), proof_path: path, amount: PRIX });
+    if (r.error) throw new Error(r.error.code === '23505' ? 'Cette référence a déjà été utilisée.' : trErr(r.error.message));
+    toast('Demande envoyée. En attente de vérification.'); await loadAll(); view();
+  } catch (x) { toast(x.message, 1); }
+  S.busy = false;
+}
+
+/* ---------- Écran principal ---------- */
+function mainV() {
+  const t = S.tab, tabs = [['caisse','shopping-cart','Caisse'], ['dettes','book-open','Dettes'], ['stock','package','Stock'], ['bilan','bar-chart-3','Bilan']];
+  return `<div class="max-w-md mx-auto pb-24"><header class="bg-em text-white px-5 pb-4 sticky top-0 z-10" style="padding-top:calc(env(safe-area-inset-top) + 14px)"><p class="text-xs opacity-80">${new Date().toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long'})}</p><h1 class="font-bold text-lg">${esc(S.prof ? S.prof.entreprise : 'Ma boutique')}</h1></header>
+<main class="p-4 space-y-4">${({caisse:caisseV, dettes:dettesV, stock:stockV, bilan:bilanV})[t]()}</main></div>
+<nav class="fixed bottom-0 inset-x-0 bg-white border-t flex justify-around z-20" style="padding-bottom:env(safe-area-inset-bottom)">${tabs.map(x => `<button onclick="S.tab='${x[0]}';view()" class="flex-1 py-2 flex flex-col items-center gap-0.5 text-xs ${t === x[0] ? 'text-em font-bold' : 'text-slate-400'}">${ic(x[1])}${x[2]}</button>`).join('')}</nav>`;
+}
+const total = () => { const c = S.c, p = S.prods.find(x => x.id === c.pid); return p ? p.prix_vente * (c.q || 0) : (+c.montant || 0); };
+function tot() { $('tot').textContent = fc(total()); }
+
+/* CAISSE */
+function caisseV() {
+  const c = S.c, p = S.prods.find(x => x.id === c.pid), rec = S.sales.slice(0, 5);
+  return `<div class="bg-white rounded-2xl border p-4 space-y-3">
+<label class="text-sm font-semibold">Produit</label>
+<select onchange="S.c.pid=this.value;S.c.q=1;view()" class="${IN}"><option value="">Montant libre</option>${S.prods.map(x => `<option value="${x.id}" ${x.id === c.pid ? 'selected' : ''} ${x.stock < 1 ? 'disabled' : ''}>${esc(x.nom)} — ${fc(x.prix_vente)} (stock ${x.stock})</option>`).join('')}</select>
+${p ? `<label class="text-sm font-semibold">Quantité</label><input type="number" inputmode="numeric" min="1" max="${p.stock}" value="${c.q}" oninput="S.c.q=+this.value;tot()" class="${IN}">`
+ : `<input placeholder="Description (ex. Recharge)" value="${esc(c.libelle)}" oninput="S.c.libelle=this.value" class="${IN}"><input type="number" inputmode="numeric" min="1" placeholder="Montant (FCFA)" value="${esc(c.montant)}" oninput="S.c.montant=this.value;tot()" class="${IN}">`}
+<div class="grid grid-cols-2 gap-2">${Object.keys(PAY).map(k => `<button onclick="S.c.pay='${k}';view()" class="rounded-xl py-3 text-sm font-semibold border ${c.pay === k ? 'bg-em text-white border-em' : 'bg-white'}">${PAY[k]}</button>`).join('')}</div>
+${c.pay === 'credit' ? `<input placeholder="Nom du client" value="${esc(c.client)}" oninput="S.c.client=this.value" class="${IN}"><input type="tel" inputmode="tel" placeholder="Téléphone du client (pour la relance)" value="${esc(c.tel)}" oninput="S.c.tel=this.value" class="${IN}">` : ''}
+<div class="flex justify-between items-center pt-1"><span class="text-slate-500">Total</span><b id="tot" class="text-2xl text-em">${fc(total())}</b></div>
+<button onclick="sell()" class="${BT} w-full">Enregistrer la vente</button></div>
+<h2 class="font-semibold text-sm px-1">Dernières ventes</h2>
+<div class="bg-white rounded-2xl border divide-y">${rec.length ? rec.map(s => `<div class="flex justify-between p-3 text-sm"><div><b>${esc(s.libelle)}</b>${s.quantite > 1 ? ' ×' + s.quantite : ''}<p class="text-xs text-slate-400">${PAY[s.paiement]} · ${new Date(s.created_at).toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'})}</p></div><b>${fc(s.montant)}</b></div>`).join('') : '<p class="p-5 text-center text-sm text-slate-400">Aucune vente pour le moment.</p>'}</div>`;
+}
+async function sell() {
+  if (S.busy) return; const c = S.c, p = S.prods.find(x => x.id === c.pid), t = total();
+  if (!(t > 0)) { toast('Indiquez un produit ou un montant.', 1); return; }
+  if (p && (!(c.q >= 1) || c.q > p.stock)) { toast('Quantité invalide (stock : ' + p.stock + ').', 1); return; }
+  if (c.pay === 'credit' && !c.client.trim()) { toast('Indiquez le nom du client pour une vente à crédit.', 1); return; }
+  S.busy = true; let r;
+  if (p) r = await sb.rpc('record_sale', { p_product: p.id, p_qty: c.q, p_paiement: c.pay, p_client: c.client.trim() || null, p_tel: telN(c.tel) || null });
+  else r = await sb.from('sales').insert({ libelle: c.libelle.trim() || 'Vente', quantite: 1, montant: Math.round(+c.montant), cout: null, paiement: c.pay, client_nom: c.client.trim() || null, client_tel: telN(c.tel) || null, paye: c.pay !== 'credit' }).select().single();
+  S.busy = false;
+  if (r.error) { toast(trErr(r.error.message), 1); return; }
+  S.c = blank(); await loadData(); view(); receipt(r.data);
+}
+function receipt(s) {
+  const shop = S.prof ? S.prof.entreprise : '';
+  const m = `Reçu — ${shop}\n${s.libelle}${s.quantite > 1 ? ' x' + s.quantite : ''}\nTotal : ${fc(s.montant)}\nPaiement : ${PAY[s.paiement]}${s.paiement === 'credit' ? ' (reste à payer)' : ''}\nDate : ${new Date(s.created_at).toLocaleString('fr-FR')}\nMerci et à bientôt !`;
+  modal(`<div class="text-center"><div class="mx-auto w-12 h-12 rounded-full bg-emerald-100 text-em grid place-items-center mb-2">${ic('check')}</div><b class="text-lg">Vente enregistrée</b><p class="text-3xl font-bold text-em my-2">${fc(s.montant)}</p><p class="text-sm text-slate-500 mb-4">${PAY[s.paiement]}</p>
+<a href="${waUrl(s.client_tel, m)}" target="_blank" rel="noopener" class="${BT} w-full flex justify-center gap-2 mb-2">${ic('message-circle')}Envoyer le reçu sur WhatsApp</a><button onclick="modal()" class="${B2}">Fermer</button></div>`);
+}
+
+/* DETTES */
+function dettesV() {
+  const l = S.sales.filter(s => s.paiement === 'credit' && !s.paye), t = l.reduce((a, s) => a + s.montant, 0);
+  return `<div class="rounded-2xl bg-white border p-4"><p class="text-sm text-slate-500">Total des dettes dehors</p><b class="text-2xl text-red-600">${fc(t)}</b></div>
+${l.length ? l.map(s => `<div class="bg-white rounded-2xl border p-4"><div class="flex justify-between"><div><b>${esc(s.client_nom || 'Client')}</b><p class="text-xs text-slate-400">${esc(s.client_tel || 'Pas de numéro')} · ${dd(s.created_at)}</p><p class="text-sm text-slate-600 mt-1">${esc(s.libelle)}${s.quantite > 1 ? ' ×' + s.quantite : ''}</p></div><b class="text-red-600">${fc(s.montant)}</b></div>
+<div class="grid grid-cols-2 gap-2 mt-3"><button onclick="relance('${s.id}')" class="${BT} text-sm flex justify-center gap-1 items-center">${ic('message-circle')}Relancer</button><button onclick="solde('${s.id}')" class="${B2}">Encaisser / Soldé</button></div></div>`).join('')
+ : '<div class="bg-white rounded-2xl border p-8 text-center text-sm text-slate-400">Aucune dette en cours. Les ventes à crédit apparaîtront ici.</div>'}`;
+}
+function relance(id) {
+  const s = S.sales.find(x => x.id === id), shop = S.prof ? S.prof.entreprise : 'votre boutique';
+  const m = `Bonjour ${s.client_nom || ''}, c’est ${shop}. Petit rappel amical : il vous reste ${fc(s.montant)} à régler pour ${s.libelle} (${dd(s.created_at)}). Vous pouvez payer en espèces, par Wave ou Orange Money. Merci beaucoup, jërëjëf !`;
+  window.open(waUrl(s.client_tel, m), '_blank');
+}
+async function solde(id) {
+  const r = await sb.from('sales').update({ paye: true, paid_at: new Date().toISOString() }).eq('id', id);
+  if (r.error) { toast(trErr(r.error.message), 1); return; }
+  await loadData(); view(); toast('Dette encaissée.');
+}
+
+/* STOCK */
+function stockV() {
+  return `<form onsubmit="addP(event)" class="bg-white rounded-2xl border p-4 space-y-3"><p class="font-semibold">Ajouter un produit</p>
+<input id="s_n" required maxlength="60" placeholder="Nom du produit" class="${IN}">
+<div class="grid grid-cols-2 gap-2"><input id="s_a" required type="number" inputmode="numeric" min="0" placeholder="Prix d’achat" class="${IN}"><input id="s_v" required type="number" inputmode="numeric" min="0" placeholder="Prix de vente" class="${IN}"></div>
+<input id="s_q" required type="number" inputmode="numeric" min="0" placeholder="Quantité en stock" class="${IN}"><button class="${BT} w-full">Ajouter</button></form>
+<h2 class="font-semibold text-sm px-1">Mes produits (${S.prods.length})</h2>
+${S.prods.length ? S.prods.map(p => { const low = p.stock <= 3; return `<div class="rounded-2xl border p-3 flex items-center gap-3 ${low ? 'bg-red-50 border-red-300' : 'bg-white'}"><div class="flex-1 min-w-0"><b class="block truncate">${esc(p.nom)}</b><p class="text-xs text-slate-500">Vente ${fc(p.prix_vente)} · achat ${fc(p.prix_achat)}</p></div><div class="text-center"><b class="text-lg ${low ? 'text-red-600' : ''}">${p.stock}</b>${low ? '<p class="text-[10px] text-red-600 font-bold">STOCK BAS</p>' : ''}</div><button onclick="addStock('${p.id}')" class="p-2 rounded-lg border bg-white">${ic('plus')}</button><button onclick="delP('${p.id}')" class="p-2 rounded-lg border bg-white text-red-600">${ic('trash-2')}</button></div>`; }).join('')
+ : '<div class="bg-white rounded-2xl border p-8 text-center text-sm text-slate-400">Aucun produit. Ajoutez le premier ci-dessus.</div>'}`;
+}
+async function addP(e) {
+  e.preventDefault();
+  const r = await sb.from('products').insert({ nom: $('s_n').value.trim(), prix_achat: +$('s_a').value, prix_vente: +$('s_v').value, stock: +$('s_q').value });
+  if (r.error) { toast(trErr(r.error.message), 1); return; }
+  await loadData(); view(); toast('Produit ajouté.');
+}
+async function addStock(id) {
+  const n = parseInt(prompt('Quantité à ajouter au stock ?'), 10); if (!(n > 0)) return;
+  const p = S.prods.find(x => x.id === id), r = await sb.from('products').update({ stock: p.stock + n }).eq('id', id);
+  if (r.error) { toast(trErr(r.error.message), 1); return; }
+  await loadData(); view(); toast('Stock mis à jour.');
+}
+async function delP(id) {
+  const p = S.prods.find(x => x.id === id); if (!confirm('Supprimer « ' + p.nom + ' » ? L’historique des ventes est conservé.')) return;
+  const r = await sb.from('products').delete().eq('id', id);
+  if (r.error) { toast(trErr(r.error.message), 1); return; }
+  await loadData(); view(); toast('Produit supprimé.');
+}
+
+/* BILAN & COMPTE */
+function bilanV() {
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const td = S.sales.filter(s => new Date(s.created_at) >= t0), ca = td.reduce((a, s) => a + s.montant, 0);
+  const ben = td.reduce((a, s) => a + (s.cout == null ? 0 : s.montant - s.cout), 0);
+  const det = S.sales.filter(s => s.paiement === 'credit' && !s.paye).reduce((a, s) => a + s.montant, 0);
+  const left = Math.ceil((new Date(S.sub.expires_at) - new Date()) / 864e5);
+  return `<div class="grid grid-cols-2 gap-3">
+<div class="col-span-2 bg-em text-white rounded-2xl p-4"><p class="text-sm opacity-90">Chiffre d’affaires du jour</p><b class="text-3xl">${fc(ca)}</b><p class="text-xs opacity-80 mt-1">${td.length} vente(s)</p></div>
+<div class="bg-white rounded-2xl border p-4"><p class="text-xs text-slate-500">Bénéfice estimé</p><b class="text-lg">${fc(ben)}</b></div>
+<div class="bg-white rounded-2xl border p-4"><p class="text-xs text-slate-500">Dettes dehors</p><b class="text-lg text-red-600">${fc(det)}</b></div></div>
+<p class="text-xs text-slate-400 px-1">Le bénéfice compte uniquement les ventes de produits du stock (prix d’achat connu).</p>
+<div class="bg-white rounded-2xl border p-4"><p class="font-semibold flex gap-2 items-center">${ic('badge-check')}Abonnement Pro</p><p class="text-sm text-slate-600 mt-1">Actif jusqu’au <b>${dd(S.sub.expires_at)}</b> (${left} jour${left > 1 ? 's' : ''})</p>
+${left <= 5 ? '<p class="text-sm text-amber-700 mt-1">Il expire bientôt : pensez à le renouveler.</p>' : ''}
+${S.req && S.req.status === 'en_attente' ? '<p class="text-sm text-amber-700 mt-1">Un renouvellement est en attente de vérification.</p>' : ''}
+${S.notif ? `<p class="text-sm bg-emerald-50 text-emerald-800 rounded-lg p-2 mt-2">${esc(S.notif.message)}</p>` : ''}
+<button onclick="S.screen='pay';view()" class="${B2} mt-3">Renouveler mon abonnement</button></div>
+${S.admin ? `<button onclick="openAdmin()" class="${BT} w-full flex justify-center gap-2">${ic('shield-check')}Espace administrateur</button>` : ''}
+<button onclick="out()" class="${B2} text-red-600">Se déconnecter</button>`;
+}
+
+/* ADMINISTRATEUR */
+async function openAdmin() {
+  const [q, c] = await Promise.all([sb.from('payment_requests').select('*').eq('status', 'en_attente').order('created_at'), sb.from('admin_clients').select('*').order('created_at', {ascending:false})]);
+  if (q.error || c.error) { toast(trErr((q.error || c.error).message), 1); return; }
+  const ids = [...new Set(q.data.map(x => x.user_id))], pr = {};
+  if (ids.length) { const r = await sb.from('profiles').select('id,nom,entreprise,tel').in('id', ids); (r.data || []).forEach(x => pr[x.id] = x); }
+  S.adm = { q: q.data, c: c.data, pr }; S.screen = 'admin'; view();
+}
+function adminV() {
+  const { q, c, pr } = S.adm, n = k => c.filter(x => x.etat === k).length;
+  const order = { 'expiré': 0, 'actif': 1, 'gratuit': 2 }, cl = c.slice().sort((a, b) => order[a.etat] - order[b.etat]);
+  return `<div class="p-5 max-w-md mx-auto space-y-4 pb-10"><div class="flex justify-between items-center"><b class="text-lg">Administrateur</b><button onclick="S.screen='';S.adm=null;view()" class="text-sm text-slate-500">Retour</button></div>
+<div class="grid grid-cols-3 gap-2 text-center"><div class="bg-white border rounded-xl p-3"><b class="text-xl text-amber-600">${q.length}</b><p class="text-[11px] text-slate-500">En attente</p></div><div class="bg-white border rounded-xl p-3"><b class="text-xl text-em">${n('actif')}</b><p class="text-[11px] text-slate-500">Actifs</p></div><div class="bg-white border rounded-xl p-3"><b class="text-xl text-red-600">${n('expiré')}</b><p class="text-[11px] text-slate-500">Expirés</p></div></div>
+<h2 class="font-semibold text-sm">Paiements en attente de vérification</h2>
+${q.length ? q.map(x => { const p = pr[x.user_id] || {}; return `<div class="bg-white border rounded-2xl p-4"><b>${esc(p.entreprise || 'Client')}</b><p class="text-xs text-slate-500">${esc(p.tel || '')} · ${dd(x.created_at)}</p>
+<p class="text-sm mt-2">${fc(x.amount)} · ${x.method === 'wave' ? 'Wave' : 'Orange Money'}<br>Réf. <b>${esc(x.reference)}</b></p>
+<div class="grid grid-cols-2 gap-2 mt-3">${x.proof_path ? `<button onclick="proof('${x.id}')" class="${B2} col-span-2">Voir le justificatif</button>` : ''}<button onclick="valider('${x.id}')" class="${BT} text-sm">Valider</button><button onclick="refuser('${x.id}')" class="${B2} text-red-600">Refuser</button></div></div>`; }).join('')
+ : '<div class="bg-white border rounded-2xl p-6 text-center text-sm text-slate-400">Aucun paiement en attente.</div>'}
+<h2 class="font-semibold text-sm">Clients (${c.length})</h2>
+<div class="bg-white border rounded-2xl divide-y">${cl.map(x => `<div class="flex justify-between items-center p-3 text-sm"><div><b>${esc(x.entreprise || x.nom)}</b><p class="text-xs text-slate-400">${esc(x.tel || '')}${x.expires_at ? ' · exp. ' + dd(x.expires_at) : ''}</p></div><span class="text-xs font-bold px-2 py-1 rounded-full ${x.etat === 'actif' ? 'bg-emerald-100 text-emerald-700' : x.etat === 'expiré' ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-500'}">${x.etat}</span></div>`).join('') || '<p class="p-5 text-center text-sm text-slate-400">Aucun client.</p>'}</div></div>`;
+}
+async function proof(id) {
+  const x = S.adm.q.find(r => r.id === id), r = await sb.storage.from('justificatifs').createSignedUrl(x.proof_path, 120);
+  if (r.error) { toast(r.error.message, 1); return; } window.open(r.data.signedUrl, '_blank');
+}
+async function valider(id) {
+  if (!confirm('Confirmez-vous avoir bien reçu l’argent ? L’abonnement sera activé pour 30 jours.')) return;
+  const r = await sb.rpc('approve_payment', { p_id: id });
+  if (r.error) { toast(r.error.message, 1); return; } toast('Abonnement activé pour 30 jours.'); openAdmin();
+}
+async function refuser(id) {
+  const m = prompt('Motif du refus (facultatif) :'); if (m === null) return;
+  const r = await sb.rpc('reject_payment', { p_id: id, p_reason: m.trim() || null });
+  if (r.error) { toast(r.error.message, 1); return; } toast('Demande refusée.'); openAdmin();
+}
+boot();
+</script>
+</body>
+</html>
